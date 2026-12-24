@@ -103,6 +103,7 @@ The stability of the software stack is important, as build-times can go up to 20
 If you have multiple programs, they should live in their own containers and not be merged into a single container.
 Apptainer requires some training, as you need to run, mount and bind paths with containers to get the full potential of the technology.
 
+**Folders are not mounted automatically.** Inside a container you only see a few default locations, such as your home folder and the current directory. Your project space (``/project/<name>``) and other folders must be passed explicitly with ``--bind``. Without it, your data will appear to be missing. See :ref:`the examples <apptainer-example-code>`.
 
 .. _upload-your-image:
 
@@ -110,6 +111,8 @@ Upload your image
 ==================
 
 Your Apptainer image can be viewed as a single file containing all the necessary software for your purpose. When compared to traditionally compiled software it is similar to a binary file containing the executable software. The image can be placed anywhere on Spider, as long as the location is accessible to your processing jobs.
+
+.. _apptainer-example-code:
 
 Example code
 ============
@@ -133,8 +136,10 @@ The ``analysis.py`` script takes arguments ``filename.in`` and ``parameter`` and
    cp -r $HOME/mydata "$TMPDIR"/myanalysis
    cd "$TMPDIR"/myanalysis
 
-   # mount the analysis folder into the container at /mnt and run the analysis on a file using 'exec'
-   apptainer exec --bind $TMPDIR/myanalysis:/mnt python analysis.py /mnt/file1.in $PARAM
+   # Bind the analysis folder to /mnt in the container and run the script.
+   # Project space is not mounted by default: to use it, add it to --bind
+   # (comma-separated), e.g. --bind $TMPDIR/myanalysis:/mnt,/project/<name>
+   apptainer exec --bind $TMPDIR/myanalysis:/mnt my_image.sif python analysis.py /mnt/file1.in $PARAM
 
    # copy the output back as TMPDIR is cleaned after the job
    cp $TMPDIR/file1_{24..40..2}.out $HOME/myoutput
