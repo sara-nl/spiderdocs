@@ -216,19 +216,186 @@ Good practices to build worflows with PiCaS and great examples for PiCaS can be 
 .. seealso:: Still need help? Contact :ref:`our helpdesk <helpdesk>`
 
 
+
+
 .. _snakemake-on-spider:
 
 =========
 Snakemake
 =========
 
-Snakemake is a workflow management tool that uses `makefiles <https://en.wikipedia.org/wiki/Make_(software)>`_ to define analyses and provide reproducable and scalable results. The workflow can be developed locally and then moved to server, cluster, cloud or grid to scale up the data size and computational needs.
+`Snakemake <https://snakemake.readthedocs.io/en/stable/index.html>`__ is a workflow manager. You describe your analysis as a set of rules, each with inputs, outputs and a command, in a way similar to `makefiles`_. Snakemake works out which steps have to run, and skips the ones that are already done. This makes your analysis reproducible, and easy to continue after a failure. You can develop a workflow on your own machine and move it to a cluster when it needs more data or compute.
 
-Snakemake has integrations with `Slurm <https://slurm.schedmd.com/>`_, `PBS <https://adaptivecomputing.com/cherry-services/torque-resource-manager/>`_ and `SGE <https://en.wikipedia.org/wiki/Oracle_Grid_Engine>`_ for deploying to compute clusters, see the snakemake plugin catalogue `here <https://snakemake.github.io/snakemake-plugin-catalog/>`_, and in particular the slurm executor plugin for use on Spider `here <https://snakemake.github.io/snakemake-plugin-catalog/plugins/executor/slurm.html>`__.
+On a cluster, Snakemake submits the jobs for you through an executor plugin. Plugins exist for several batch systems, such as Slurm, PBS and SGE, see the `plugin catalogue`_. On Spider, use the `Slurm executor plugin`_: each rule then runs as its own Slurm job.
 
-For a showcase that demonstrates the power of snakemake, we advise you to go through the tutorial found `here <https://snakemake.readthedocs.io/en/stable/tutorial/tutorial.html>`__.
+This section covers only what is specific to Spider. To learn Snakemake itself, follow the official `Snakemake tutorial`_. All options are described in the `Snakemake documentation`_.
 
-You can find the full documentation located at the `read the docs page <https://snakemake.readthedocs.io/en/stable/index.html>`_.
+
+Set up Snakemake
+================
+
+Snakemake and the Slurm plugin are both available from `EESSI`_, so there is nothing to install. On the login node, run:
+
+.. code-block:: bash
+
+   source /cvmfs/software.eessi.io/versions/2025.06/init/bash
+   module load snakemake/9.22.0-foss-2025b
+
+Next, store the settings for Spider in a profile. You need to do this only once:
+
+.. code-block:: bash
+
+   mkdir -p ~/.config/snakemake/spider
+   cat > ~/.config/snakemake/spider/config.yaml << 'EOP'
+   executor: slurm
+   jobs: 50                   # maximum number of jobs in the queue at the same time
+   scheduler: greedy          # the default scheduler can fill up /tmp
+   latency-wait: 60           # seconds to wait for output files to appear on CephFS
+   keep-going: true           # continue with independent jobs when one fails
+   rerun-incomplete: true     # redo jobs that left partial output behind
+   retries: 2                 # try a failed job again, at most 2 times
+   default-resources:
+     slurm_partition: normal
+     runtime: 120             # minutes
+     mem_mb_per_cpu: 8000     # Spider has 8000 MB of RAM per core
+   EOP
+
+These are defaults, and each rule can override the resources. For a large workflow with little input and output, you can increase ``jobs``. Start low and check that your jobs run well first.
+
+
+Run a workflow
+==============
+
+Save this example as ``Snakefile`` in your project space. It counts the lines of an input file:
+
+.. code-block:: python
+
+   rule all:
+       input:
+           "results/count.txt"
+
+   rule count_lines:
+       input:
+           "data/input.txt"
+       output:
+           "results/count.txt"
+       threads: 1
+       resources:
+           runtime = 10
+       shell:
+           "wc -l {input} > {output}"
+
+If a rule needs more cores or more memory, increase ``threads``. Every core comes with 8000 MB of RAM.
+
+First do a dry run, which shows the jobs without submitting them:
+
+.. code-block:: bash
+
+   cd /project/[PROJECT]/Data/workflow
+   mkdir -p data && seq 100 > data/input.txt
+   snakemake --profile spider --dry-run
+
+Snakemake has to stay active until the last job has finished, so run Snakemake itself as a small Slurm job. It then continues when you log out or when a login node reboots. Save this script as ``run_snakemake.sh``, next to your ``Snakefile``:
+
+.. code-block:: bash
+
+   #!/bin/bash
+   #SBATCH -p normal
+   #SBATCH -t 24:00:00
+   #SBATCH -c 1
+   #SBATCH -o snakemake-%j.log
+
+   source /cvmfs/software.eessi.io/versions/2025.06/init/bash
+   module load snakemake/9.22.0-foss-2025b
+   snakemake --profile spider
+
+The time limit is for the whole workflow, including the time that jobs wait in the queue. The maximum on the ``normal`` partition is 120 hours. Submit the script from the directory that contains the ``Snakefile``:
+
+.. code-block:: bash
+
+   sbatch run_snakemake.sh
+   squeue --me
+
+You will see one job for Snakemake, and one for each rule that is active. Follow the progress in ``snakemake-[JOBID].log``. You can ignore the warnings about a SLURM job context and about guessing the SLURM account. The workflow has finished when the log shows ``(100%) done``.
+
+
+Continue after an interruption
+==============================
+
+Snakemake stops when it reaches its time limit, or when its worker node goes down. The jobs that it has already submitted keep running, but no new ones are started. To continue:
+
+1. Run ``squeue --me`` and wait until the jobs of your workflow have finished, or cancel them with ``scancel``. If you continue too early, Snakemake can submit the same jobs again while they are still running.
+2. Go to the directory of your workflow, remove the lock that the interrupted run left behind, and submit Snakemake again:
+
+.. code-block:: bash
+
+   snakemake --profile spider --unlock
+   sbatch run_snakemake.sh
+
+Finished steps are skipped, including those that finished after Snakemake had stopped.
+
+.. WARNING:: Use ``--unlock`` only when no other Snakemake is active in the same directory. Otherwise both can write to the same files.
+
+
+Use a container
+===============
+
+If your software consists of many small files, for example a large Python environment, put it in an Apptainer image. Build the image on a worker node, directly in your project space:
+
+.. code-block:: bash
+
+   srun --partition=short --time=02:00:00 -c 4 --pty bash -i -l
+   apptainer build /project/[PROJECT]/Software/myenv.sif myenv.def
+
+Refer to the image in the rule, with its full path:
+
+.. code-block:: python
+
+   rule run_model:
+       input: "data/input.txt"
+       output: "results/output.txt"
+       container: "/project/[PROJECT]/Software/myenv.sif"
+       shell: "python3 scripts/model.py {input} > {output}"
+
+Then add these lines to your profile. The second one makes your project space visible inside the container:
+
+.. code-block:: yaml
+
+   use-apptainer: true
+   apptainer-args: "--bind /project/[PROJECT]"
+
+
+Solve common problems
+=====================
+
+The log of a failed job is in ``.snakemake/slurm_logs/``, and is removed after 10 days. Logs of successful jobs are removed immediately. The log of Snakemake itself is in ``.snakemake/log/``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Problem
+     - Solution
+   * - "Missing output files" for a job that did finish
+     - The files appeared late on CephFS. Increase ``latency-wait``, for example to 300.
+   * - "Directory cannot be locked"
+     - Another Snakemake is active in this directory, or a previous one was interrupted. See `Continue after an interruption`_.
+   * - "CANCELLED ... DUE TO TIME LIMIT" in ``snakemake-[JOBID].log``
+     - Snakemake reached its own time limit. See `Continue after an interruption`_, and increase the limit in ``run_snakemake.sh``.
+   * - A job fails within a few seconds
+     - Often a problem with quotes in the ``shell`` line. Move the command to a script.
+   * - A resource setting has no effect
+     - Snakemake does not report unknown resource names. To select a node type, for example, the name is ``constraint`` and not ``slurm_constraint``. Check what a job received with ``scontrol show job [JOBID]``.
+
+.. _`Snakemake documentation`: https://snakemake.readthedocs.io/en/stable/index.html
+.. _`Snakemake tutorial`: https://snakemake.readthedocs.io/en/stable/tutorial/tutorial.html
+.. _`plugin catalogue`: https://snakemake.github.io/snakemake-plugin-catalog/
+.. _`Slurm executor plugin`: https://snakemake.github.io/snakemake-plugin-catalog/plugins/executor/slurm.html
+.. _`makefiles`: https://en.wikipedia.org/wiki/Make_(software)
+.. _`EESSI`: https://doc.spider.surfsara.nl/en/latest/Pages/software/eessi.html
+
+
+
 
 
 .. _dask-on-spider:
