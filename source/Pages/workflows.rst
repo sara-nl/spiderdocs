@@ -303,12 +303,15 @@ Snakemake has to stay active until the last job has finished, so run Snakemake i
    #SBATCH -p normal
    #SBATCH -t 24:00:00
    #SBATCH -c 1
+   #SBATCH --constraint=rome
    #SBATCH -o snakemake-%j.log
 
    source /cvmfs/software.eessi.io/versions/2025.06/init/bash
    module load snakemake/9.22.0-foss-2025b
    snakemake --profile spider
 
+
+Keep the line ``--constraint=rome``. EESSI selects software for the type of node that Snakemake starts on, and the jobs use the same software. Software for the ``rome`` nodes also works on the newer ``bergamo`` nodes, but not the other way around. Your jobs can still run on both types.
 The time limit is for the whole workflow, including the time that jobs wait in the queue. The maximum on the ``normal`` partition is 120 hours. Submit the script from the directory that contains the ``Snakefile``:
 
 .. code-block:: bash
@@ -340,14 +343,14 @@ Finished steps are skipped, including those that finished after Snakemake had st
 Use a container
 ===============
 
-If your software consists of many small files, for example a large Python environment, put it in an Apptainer image. Build the image on a worker node, directly in your project space:
+If your software is not available in EESSI, or consists of many small files, such as a large Python environment, put it in an Apptainer image. Build the image on a worker node, directly in your project space:
 
 .. code-block:: bash
 
    srun --partition=short --time=02:00:00 -c 4 --pty bash -i -l
    apptainer build /project/[PROJECT]/Software/myenv.sif myenv.def
 
-Refer to the image in the rule, with its full path:
+Refer to the image in the rule, with its full path. Snakemake runs the command inside the container, so the image must contain everything that your script needs:
 
 .. code-block:: python
 
@@ -382,6 +385,8 @@ The log of a failed job is in ``.snakemake/slurm_logs/``, and is removed after 1
      - Another Snakemake is active in this directory, or a previous one was interrupted. See `Continue after an interruption`_.
    * - "CANCELLED ... DUE TO TIME LIMIT" in ``snakemake-[JOBID].log``
      - Snakemake reached its own time limit. See `Continue after an interruption`_, and increase the limit in ``run_snakemake.sh``.
+   * - "Illegal instruction" in the log of a job
+     - Snakemake was started on a newer type of node than the job. Add ``#SBATCH --constraint=rome`` to ``run_snakemake.sh``.
    * - A job fails within a few seconds
      - Often a problem with quotes in the ``shell`` line. Move the command to a script.
    * - A resource setting has no effect
